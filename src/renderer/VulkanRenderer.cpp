@@ -5,19 +5,33 @@ VulkanRenderer::VulkanRenderer()
 {
     initWindow();
     initVulkan();
+    running = true;
 }
 
 VulkanRenderer::~VulkanRenderer()
-{
+{    
+    cleanupSwapChain();
+
     glfwDestroyWindow(window);
     glfwTerminate();
+}
+
+void VulkanRenderer::update()
+{
+    glfwPollEvents();
+
+    if (glfwWindowShouldClose(window))
+    {
+        running = false;
+        device.waitIdle();
+    }
 }
 
 void VulkanRenderer::initWindow()
 {
     glfwInit();
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+    //glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
 
     window = glfwCreateWindow(WIDTH, HEIGHT, "Fluid Simulation and Renderer", nullptr, nullptr);
 }
@@ -32,7 +46,7 @@ void VulkanRenderer::initVulkan()
     createImageViews();
     createGraphicsPipeline();
     createCommandPool();
-    createCommandBuffer();
+    createCommandBuffers();
     createSyncObjects();
 }
 
@@ -320,25 +334,49 @@ void VulkanRenderer::createCommandPool()
     commandPool = vk::raii::CommandPool(device, poolInfo);
 }
 
-void VulkanRenderer::createCommandBuffer()
+void VulkanRenderer::createCommandBuffers()
 {
     vk::CommandBufferAllocateInfo allocInfo { 
         .commandPool = commandPool, 
         .level = vk::CommandBufferLevel::ePrimary, 
-        .commandBufferCount = 1
+        .commandBufferCount = MAX_FRAMES_IN_FLIGHT
     };
 
-    commandBuffer = std::move(vk::raii::CommandBuffers(device, allocInfo).front());
+    commandBuffers = vk::raii::CommandBuffers( device, allocInfo );
 }
 
 void VulkanRenderer::createSyncObjects()
 {
-    presentCompleteSemaphore = vk::raii::Semaphore(device, vk::SemaphoreCreateInfo());
-    renderFinishedSemaphore = vk::raii::Semaphore(device, vk::SemaphoreCreateInfo());
-    drawFence = vk::raii::Fence(device, { .flags = vk::FenceCreateFlagBits::eSignaled });
+		assert(presentCompleteSemaphores.empty() && renderFinishedSemaphores.empty() && inFlightFences.empty());
+
+		for (size_t i = 0; i < swapChainImages.size(); i++)
+		{
+			renderFinishedSemaphores.emplace_back(device, vk::SemaphoreCreateInfo());
+		}
+
+		for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+		{
+			presentCompleteSemaphores.emplace_back(device, vk::SemaphoreCreateInfo());
+			inFlightFences.emplace_back(device, vk::FenceCreateInfo{.flags = vk::FenceCreateFlagBits::eSignaled});
+		}}
+
+void VulkanRenderer::cleanupSwapChain()
+{
+    swapChainImageViews.clear();
+    swapChain = nullptr;
 }
 
-void VulkanRenderer::transitionImageLayout(uint32_t imageIndex, vk::ImageLayout oldLayout, vk::ImageLayout newLayout, vk::AccessFlags2 srcAccessMask, vk::AccessFlags2 dstAccessMask, vk::PipelineStageFlags2 srcStageMask, vk::PipelineStageFlags2 dstStageMask)
+void VulkanRenderer::recreateSwapChain()
+{
+    device.waitIdle();
+
+    cleanupSwapChain();
+
+    createSwapChain();
+    createImageViews();
+}
+
+void VulkanRenderer::transitionImageLayout(vk::raii::CommandBuffer& commandBuffer, uint32_t imageIndex, vk::ImageLayout oldLayout, vk::ImageLayout newLayout, vk::AccessFlags2 srcAccessMask, vk::AccessFlags2 dstAccessMask, vk::PipelineStageFlags2 srcStageMask, vk::PipelineStageFlags2 dstStageMask)
 {
     vk::ImageMemoryBarrier2 barrier = {
         .srcStageMask        = srcStageMask,
@@ -423,28 +461,37 @@ uint32_t VulkanRenderer::chooseSwapMinImageCount(const vk::SurfaceCapabilitiesKH
     return minImageCount;
 }
 
-bool VulkanRenderer::pollWindow()
-{
-    glfwPollEvents();
-    return !glfwWindowShouldClose(window);
-}
-
 void VulkanRenderer::render()
 {
+    if (!running) { return; }
+
+    vk::raii::CommandBuffer& commandBuffer = commandBuffers[frameIndex];
+
     //Wait for previous frame to finish
-    auto fenceResult = device.waitForFences(*drawFence, vk::True, UINT64_MAX);
-	if (fenceResult != vk::Result::eSuccess)
-	{
+    auto fenceResult = device.waitForFences(*inFlightFences[frameIndex], vk::True, UINT64_MAX);
+    if (fenceResult != vk::Result::eSuccess)
+    {
         throw std::runtime_error("failed to wait for fence!");
     }
-    device.resetFences(*drawFence);
+    device.resetFences(*inFlightFences[frameIndex]);
+    auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *presentCompleteSemaphores[frameIndex], nullptr);
 
-    auto [result, imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *presentCompleteSemaphore, nullptr);
+    if (result == vk::Result::eErrorOutOfDateKHR)
+    {
+        recreateSwapChain();
+        return;
+    }
+    if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
+    {
+        assert(result == vk::Result::eTimeout || result == vk::Result::eNotReady);
+        throw std::runtime_error("failed to acquire swap chain image!");
+    }
 
     //Record command buffer
     commandBuffer.begin({});
 
     transitionImageLayout(
+        commandBuffer,
         imageIndex,
         vk::ImageLayout::eUndefined,
         vk::ImageLayout::eColorAttachmentOptimal,
@@ -478,6 +525,7 @@ void VulkanRenderer::render()
     commandBuffer.endRendering();
 
     transitionImageLayout(
+        commandBuffer,
         imageIndex,
         vk::ImageLayout::eColorAttachmentOptimal,
         vk::ImageLayout::ePresentSrcKHR,
@@ -493,23 +541,39 @@ void VulkanRenderer::render()
     vk::PipelineStageFlags waitDestinationStageMask( vk::PipelineStageFlagBits::eColorAttachmentOutput );
     const vk::SubmitInfo   submitInfo {
         .waitSemaphoreCount   = 1,
-        .pWaitSemaphores      = &*presentCompleteSemaphore,
+        .pWaitSemaphores      = &*presentCompleteSemaphores[frameIndex],
         .pWaitDstStageMask    = &waitDestinationStageMask,
         .commandBufferCount   = 1,
         .pCommandBuffers      = &*commandBuffer,
         .signalSemaphoreCount = 1,
-        .pSignalSemaphores    = &*renderFinishedSemaphore
+        .pSignalSemaphores    = &*renderFinishedSemaphores[imageIndex]
     };
 
-    graphicsQueue.submit(submitInfo, *drawFence);
+    graphicsQueue.submit(submitInfo, *inFlightFences[frameIndex]);
 
     const vk::PresentInfoKHR presentInfoKHR {
         .waitSemaphoreCount = 1,
-        .pWaitSemaphores    = &*renderFinishedSemaphore,
+        .pWaitSemaphores    = &*renderFinishedSemaphores[imageIndex],
         .swapchainCount     = 1,
         .pSwapchains        = &*swapChain,
         .pImageIndices      = &imageIndex
     };
 
     result = graphicsQueue.presentKHR(presentInfoKHR);
+
+    if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR))
+    {
+        recreateSwapChain();
+    }
+    else
+    {
+        assert(result == vk::Result::eSuccess);
+    }
+
+    frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
+}
+
+bool VulkanRenderer::isRunning()
+{
+    return running;
 }

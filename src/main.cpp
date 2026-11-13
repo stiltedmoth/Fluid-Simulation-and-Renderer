@@ -5,13 +5,9 @@ int main()
 {
     VulkanRenderer* renderer = new VulkanRenderer();
 
-    bool running = true;
-    while (running)
+    while (renderer->isRunning())
     {
-        if (!renderer->pollWindow()) {
-            running = false;
-        }
-        
+        renderer->update();
         renderer->render();
     }
 
