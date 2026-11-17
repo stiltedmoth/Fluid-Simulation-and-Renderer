@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 4.0)
 project(FluidSim VERSION 0.1.0 LANGUAGES C CXX)
 
-add_executable(FluidSim src/main.cpp src/renderer/VulkanRenderer.cpp)
+add_executable(FluidSim src/main.cpp src/renderer/Renderer.cpp)
 
 set_property(TARGET FluidSim PROPERTY CXX_STANDARD 20)
 

@@ -6,14 +6,19 @@
 
 #include "GLFW/glfw3.h"
 #include <vulkan/vulkan_raii.hpp>
+#include "RenderStructs.h"
 
-class VulkanRenderer
+// TODO: Allocate larger memory chunks for resources to share using offsets
+
+class Renderer
 {
 public:
-    VulkanRenderer();
-    ~VulkanRenderer();
+    Renderer();
+    ~Renderer();
     void update();
     void render();
+    //void beginFrame();
+    //void endFrame();
     bool isRunning();
 private:
     void initWindow();
@@ -25,7 +30,12 @@ private:
     void createSwapChain();
     void createImageViews();
     void createGraphicsPipeline();
-    void createCommandPool();
+    void createCommandPools();
+    std::pair<vk::raii::Buffer, vk::raii::DeviceMemory> createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties);
+    void copyBuffer(vk::raii::Buffer & srcBuffer, vk::raii::Buffer & dstBuffer, vk::DeviceSize size);
+    void createIndexBuffer();
+    void createVertexBuffer();
+    uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties);
     void createCommandBuffers();
     void createSyncObjects();
     void cleanupSwapChain();
@@ -45,6 +55,7 @@ private:
     vk::raii::PhysicalDevice physicalDevice = nullptr;
     vk::raii::Device device = nullptr;
     vk::raii::Queue graphicsQueue = nullptr;
+    vk::raii::Queue transferQueue = nullptr;
     vk::raii::SurfaceKHR surface = nullptr;
     vk::raii::SwapchainKHR swapChain = nullptr;
     std::vector<vk::Image> swapChainImages;
@@ -53,16 +64,34 @@ private:
     std::vector<vk::raii::ImageView> swapChainImageViews;
     vk::raii::PipelineLayout pipelineLayout = nullptr;
     vk::raii::Pipeline graphicsPipeline = nullptr;
-    vk::raii::CommandPool commandPool = nullptr;
-    std::vector<vk::raii::CommandBuffer> commandBuffers;
+    vk::raii::Buffer indexBuffer = nullptr;
+    vk::raii::DeviceMemory indexBufferMemory = nullptr;
+    vk::raii::Buffer vertexBuffer = nullptr;
+    vk::raii::DeviceMemory vertexBufferMemory = nullptr;
+    vk::raii::CommandPool graphicsCommandPool = nullptr;
+    vk::raii::CommandPool transferCommandPool = nullptr;
+    std::vector<vk::raii::CommandBuffer> graphicsCommandBuffers;
     std::vector<vk::raii::Semaphore> presentCompleteSemaphores;
     std::vector<vk::raii::Semaphore> renderFinishedSemaphores;
     std::vector<vk::raii::Fence> inFlightFences;
-    uint32_t queueIndex = ~0;
+    uint32_t graphicsQueueIndex = ~0;
+    uint32_t transferQueueIndex = ~0;
     uint32_t frameIndex = 0;
+    uint32_t imageIndex = 0;
 
     const uint32_t WIDTH = 800;
     const uint32_t HEIGHT = 600;
     const uint32_t MAX_FRAMES_IN_FLIGHT = 2;
     bool running = false;
+
+    const uint32_t VERTEX_BUFFER_SIZE = 1024;
+    const std::vector<Vertex> vertices = {
+        {{-0.5f, -0.5f}, {1.0f, 0.0f, 0.0f}},
+        {{0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
+        {{0.5f, 0.5f}, {0.0f, 0.0f, 1.0f}},
+        {{-0.5f, 0.5f}, {1.0f, 1.0f, 1.0f}}
+    };
+    const std::vector<uint32_t> indices = {
+        0, 1, 2, 2, 3, 0
+    };
 };

@@ -1,10 +1,10 @@
 #include <iostream>
-#include "renderer/VulkanRenderer.h"
+#include "renderer/Renderer.h"
 
 int main()
 {
-    VulkanRenderer* renderer = new VulkanRenderer();
-
+    Renderer* renderer = new Renderer();
+    
     while (renderer->isRunning())
     {
         renderer->update();
