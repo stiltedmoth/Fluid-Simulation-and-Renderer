@@ -1,6 +1,9 @@
 #include "Renderer.h"
 #include "Util.h"
 #include <iostream>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <chrono>
 
 Renderer::Renderer()
 {
@@ -18,9 +21,18 @@ Renderer::~Renderer()
     glfwTerminate();
 }
 
-void Renderer::update()
+void Renderer::update(float delta)
 {
     glfwPollEvents();
+
+    int w = glfwGetKey(window, GLFW_KEY_W);
+    int s = glfwGetKey(window, GLFW_KEY_S);
+    int a = glfwGetKey(window, GLFW_KEY_A);
+    int d = glfwGetKey(window, GLFW_KEY_D);
+
+    glm::vec2 moveVec(s - w, a - d);
+    cameraPos.y += moveVec.x * delta;
+    cameraPos.x += moveVec.y * delta;
 
     if (glfwWindowShouldClose(window))
     {
@@ -46,10 +58,14 @@ void Renderer::initVulkan()
     createLogicalDevice();
     createSwapChain();
     createImageViews();
+    createDescriptorSetLayout();
     createGraphicsPipeline();
     createCommandPools();
     createVertexBuffer();
     createIndexBuffer();
+    createUniformBuffers();
+    createDescriptorPool();
+    createDescriptorSets();
     createCommandBuffers();
     createSyncObjects();
 }
@@ -158,6 +174,21 @@ bool Renderer::isDeviceSuitable(const vk::raii::PhysicalDevice& device)
     if (!supportsRequiredFeatures) { return false; }
 
     return true;
+}
+
+void Renderer::updateUniformBuffer(uint32_t frame)
+{
+    static auto startTime = std::chrono::high_resolution_clock::now();
+
+    auto currentTime = std::chrono::high_resolution_clock::now();
+    float time = std::chrono::duration<float, std::chrono::seconds::period>(currentTime - startTime).count();
+
+    UniformBufferObject ubo{};
+    ubo.world = rotate(glm::mat4(1.0f), time * glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    ubo.view = lookAt(cameraPos, cameraPos - glm::vec3(0.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(swapChainExtent.width) / static_cast<float>(swapChainExtent.height), 0.1f, 10.0f);
+
+    memcpy(uniformBuffersMapped[frame], &ubo, sizeof(ubo));
 }
 
 void Renderer::createLogicalDevice()
@@ -288,6 +319,25 @@ void Renderer::createImageViews()
     }
 }
 
+void Renderer::createDescriptorSetLayout()
+{
+    vk::DescriptorSetLayoutBinding uboLayoutBinding 
+    {
+	    .binding = 0,
+        .descriptorType = vk::DescriptorType::eUniformBuffer,
+        .descriptorCount = 1,
+        .stageFlags = vk::ShaderStageFlagBits::eVertex
+    };
+
+    vk::DescriptorSetLayoutCreateInfo layoutInfo 
+    {
+        .bindingCount = 1,
+        .pBindings = &uboLayoutBinding
+    };
+
+    descriptorSetLayout = vk::raii::DescriptorSetLayout(device, layoutInfo);
+}
+
 void Renderer::createGraphicsPipeline()
 {
     //TODO: Get project path
@@ -315,7 +365,7 @@ void Renderer::createGraphicsPipeline()
         .rasterizerDiscardEnable = vk::False,
         .polygonMode             = vk::PolygonMode::eFill,
         .cullMode                = vk::CullModeFlagBits::eBack,
-        .frontFace               = vk::FrontFace::eClockwise,
+        .frontFace               = vk::FrontFace::eCounterClockwise,
         .depthBiasEnable         = vk::False,
         .lineWidth               = 1.0f
     };
@@ -343,7 +393,11 @@ void Renderer::createGraphicsPipeline()
         .pDynamicStates = dynamicStates.data()
     };
 
-    vk::PipelineLayoutCreateInfo pipelineLayoutInfo{.setLayoutCount = 0, .pushConstantRangeCount = 0};
+    vk::PipelineLayoutCreateInfo pipelineLayoutInfo {
+        .setLayoutCount = 1,
+        .pSetLayouts = &*descriptorSetLayout,
+        .pushConstantRangeCount = 0
+    };
     pipelineLayout = vk::raii::PipelineLayout(device, pipelineLayoutInfo);
 
     vk::StructureChain<vk::GraphicsPipelineCreateInfo, vk::PipelineRenderingCreateInfo> pipelineCreateInfoChain = {
@@ -451,6 +505,70 @@ void Renderer::createVertexBuffer()
     copyBuffer(stagingBuffer, vertexBuffer, bufferSize);
 }
 
+void Renderer::createUniformBuffers()
+{
+    //Create a uniform buffer for each frame which could be in use
+    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+    {
+        vk::DeviceSize bufferSize = sizeof(UniformBufferObject);
+        auto [buffer, bufferMem] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eUniformBuffer, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+        uniformBuffers.emplace_back(std::move(buffer));
+        uniformBuffersMemory.emplace_back(std::move(bufferMem));
+        uniformBuffersMapped.emplace_back( uniformBuffersMemory.back().mapMemory(0, bufferSize));
+    }
+}
+
+//Create buffer descriptor
+void Renderer::createDescriptorPool()
+{
+    vk::DescriptorPoolSize poolSize {
+        .type = vk::DescriptorType::eUniformBuffer,
+        .descriptorCount = MAX_FRAMES_IN_FLIGHT 
+    };
+
+    vk::DescriptorPoolCreateInfo poolInfo {
+        .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
+        .maxSets = MAX_FRAMES_IN_FLIGHT,
+        .poolSizeCount = 1,
+        .pPoolSizes = &poolSize 
+    };
+
+    descriptorPool = vk::raii::DescriptorPool(device, poolInfo);
+}
+
+void Renderer::createDescriptorSets()
+{
+    std::vector<vk::DescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, *descriptorSetLayout);
+
+    vk::DescriptorSetAllocateInfo allocInfo {
+        .descriptorPool = descriptorPool,
+        .descriptorSetCount = static_cast<uint32_t>(layouts.size()),
+        .pSetLayouts = layouts.data()
+    };
+
+    descriptorSets = device.allocateDescriptorSets(allocInfo);
+
+    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+    {
+        vk::DescriptorBufferInfo bufferInfo {
+            .buffer = uniformBuffers[i],
+            .offset = 0,
+            .range = sizeof(UniformBufferObject)
+        };
+
+        vk::WriteDescriptorSet descriptorWrite {
+            .dstSet = descriptorSets[i],
+            .dstBinding = 0,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = vk::DescriptorType::eUniformBuffer,
+            .pBufferInfo = &bufferInfo
+        };
+
+        device.updateDescriptorSets(descriptorWrite, {});
+    }
+}
+
 uint32_t Renderer::findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties)
 {
     vk::PhysicalDeviceMemoryProperties memProperties = physicalDevice.getMemoryProperties();
@@ -541,7 +659,7 @@ void Renderer::transitionImageLayout(vk::raii::CommandBuffer& commandBuffer, uin
 vk::raii::ShaderModule Renderer::createShaderModule(const std::vector<char>& bytecode) const
 {
     vk::ShaderModuleCreateInfo createInfo {
-        .codeSize = bytecode.size() * sizeof(char),
+        .codeSize = bytecode.size(),
         .pCode = reinterpret_cast<const uint32_t*>(bytecode.data())
     };
 
@@ -605,7 +723,6 @@ void Renderer::render()
     {
         throw std::runtime_error("failed to wait for fence!");
     }
-    device.resetFences(*inFlightFences[frameIndex]);
     auto [result, _imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *presentCompleteSemaphores[frameIndex], nullptr);
     imageIndex = _imageIndex;
 
@@ -619,6 +736,10 @@ void Renderer::render()
         assert(result == vk::Result::eTimeout || result == vk::Result::eNotReady);
         throw std::runtime_error("failed to acquire swap chain image!");
     }
+
+    updateUniformBuffer(frameIndex);
+
+    device.resetFences(*inFlightFences[frameIndex]);
 
     //Record command buffer
     commandBuffer.begin({});
@@ -652,12 +773,12 @@ void Renderer::render()
 
     commandBuffer.beginRendering(renderingInfo);
     commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
-    commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height), 0.0f, 1.0f));
+    commandBuffer.setViewport(0, vk::Viewport(0.0f, static_cast<float>(swapChainExtent.height), static_cast<float>(swapChainExtent.width), -static_cast<float>(swapChainExtent.height), 0.0f, 1.0f));
     commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), swapChainExtent));
 
     commandBuffer.bindIndexBuffer(*indexBuffer, 0, vk::IndexType::eUint32);
     commandBuffer.bindVertexBuffers(0, *vertexBuffer, {0});
-    //commandBuffer.draw(static_cast<uint32_t>(3), 1, 0, 0);
+    commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, *descriptorSets[frameIndex], nullptr);
     commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
 
     commandBuffer.endRendering();
@@ -677,6 +798,7 @@ void Renderer::render()
 
     //Submit command buffer and signal fence when finished
     vk::PipelineStageFlags waitDestinationStageMask( vk::PipelineStageFlagBits::eColorAttachmentOutput );
+
     const vk::SubmitInfo   submitInfo {
         .waitSemaphoreCount   = 1,
         .pWaitSemaphores      = &*presentCompleteSemaphores[frameIndex],
@@ -710,126 +832,6 @@ void Renderer::render()
 
     frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 }
-
-/*
-void Renderer::beginFrame()
-{
-    if (!running) { return; }
-    vk::raii::CommandBuffer& commandBuffer = graphicsCommandBuffers[frameIndex];
-
-    //Wait for previous frame to finish
-    auto fenceResult = device.waitForFences(*inFlightFences[frameIndex], vk::True, UINT64_MAX);
-    if (fenceResult != vk::Result::eSuccess)
-    {
-        throw std::runtime_error("failed to wait for fence!");
-    }
-    device.resetFences(*inFlightFences[frameIndex]);
-    auto [result, _imageIndex] = swapChain.acquireNextImage(UINT64_MAX, *presentCompleteSemaphores[frameIndex], nullptr);
-    imageIndex = _imageIndex;
-
-    if (result == vk::Result::eErrorOutOfDateKHR)
-    {
-        recreateSwapChain();
-        return;
-    }
-    if (result != vk::Result::eSuccess && result != vk::Result::eSuboptimalKHR)
-    {
-        assert(result == vk::Result::eTimeout || result == vk::Result::eNotReady);
-        throw std::runtime_error("failed to acquire swap chain image!");
-    }
-
-    //Record command buffer
-    commandBuffer.begin({});
-
-        transitionImageLayout(
-        commandBuffer,
-        imageIndex,
-        vk::ImageLayout::eUndefined,
-        vk::ImageLayout::eColorAttachmentOptimal,
-        {},                                                        // srcAccessMask (no need to wait for previous operations)
-        vk::AccessFlagBits2::eColorAttachmentWrite,                // dstAccessMask
-        vk::PipelineStageFlagBits2::eColorAttachmentOutput,        // srcStage
-        vk::PipelineStageFlagBits2::eColorAttachmentOutput         // dstStage
-    );
-
-    vk::ClearValue clearColor = vk::ClearColorValue(0.0f, 0.0f, 0.0f, 1.0f);
-    vk::RenderingAttachmentInfo attachmentInfo = {
-        .imageView   = swapChainImageViews[imageIndex],
-        .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
-        .loadOp      = vk::AttachmentLoadOp::eClear,
-        .storeOp     = vk::AttachmentStoreOp::eStore,
-        .clearValue  = clearColor
-    };
-
-    vk::RenderingInfo renderingInfo = {
-        .renderArea           = {.offset = {0, 0}, .extent = swapChainExtent},
-        .layerCount           = 1,
-        .colorAttachmentCount = 1,
-        .pColorAttachments    = &attachmentInfo
-    };
-
-    commandBuffer.beginRendering(renderingInfo);
-    commandBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *graphicsPipeline);
-    commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, static_cast<float>(swapChainExtent.width), static_cast<float>(swapChainExtent.height), 0.0f, 1.0f));
-    commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(0, 0), swapChainExtent));
-}
-
-void Renderer::endFrame()
-{
-    if (!running) { return; }
-    vk::raii::CommandBuffer& commandBuffer = graphicsCommandBuffers[frameIndex];
-
-    commandBuffer.endRendering();
-
-    transitionImageLayout(
-        commandBuffer,
-        imageIndex,
-        vk::ImageLayout::eColorAttachmentOptimal,
-        vk::ImageLayout::ePresentSrcKHR,
-        vk::AccessFlagBits2::eColorAttachmentWrite,             // srcAccessMask
-        {},                                                     // dstAccessMask
-        vk::PipelineStageFlagBits2::eColorAttachmentOutput,     // srcStage
-        vk::PipelineStageFlagBits2::eBottomOfPipe               // dstStage
-    );
-
-    commandBuffer.end();
-
-    //Submit command buffer and signal fence when finished
-    vk::PipelineStageFlags waitDestinationStageMask( vk::PipelineStageFlagBits::eColorAttachmentOutput );
-    const vk::SubmitInfo   submitInfo {
-        .waitSemaphoreCount   = 1,
-        .pWaitSemaphores      = &*presentCompleteSemaphores[frameIndex],
-        .pWaitDstStageMask    = &waitDestinationStageMask,
-        .commandBufferCount   = 1,
-        .pCommandBuffers      = &*commandBuffer,
-        .signalSemaphoreCount = 1,
-        .pSignalSemaphores    = &*renderFinishedSemaphores[imageIndex]
-    };
-
-    graphicsQueue.submit(submitInfo, *inFlightFences[frameIndex]);
-
-    const vk::PresentInfoKHR presentInfoKHR {
-        .waitSemaphoreCount = 1,
-        .pWaitSemaphores    = &*renderFinishedSemaphores[imageIndex],
-        .swapchainCount     = 1,
-        .pSwapchains        = &*swapChain,
-        .pImageIndices      = &imageIndex
-    };
-
-    vk::Result result = graphicsQueue.presentKHR(presentInfoKHR);
-
-    if ((result == vk::Result::eSuboptimalKHR) || (result == vk::Result::eErrorOutOfDateKHR))
-    {
-        recreateSwapChain();
-    }
-    else
-    {
-        assert(result == vk::Result::eSuccess);
-    }
-
-    frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
-}
-*/
 
 bool Renderer::isRunning()
 {

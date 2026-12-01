@@ -10,12 +10,19 @@
 
 // TODO: Allocate larger memory chunks for resources to share using offsets
 
+struct UniformBufferObject
+{
+    glm::mat4 world;
+    glm::mat4 view;
+    glm::mat4 proj;
+};
+
 class Renderer
 {
 public:
     Renderer();
     ~Renderer();
-    void update();
+    void update(float delta);
     void render();
     //void beginFrame();
     //void endFrame();
@@ -29,12 +36,16 @@ private:
     void createLogicalDevice();
     void createSwapChain();
     void createImageViews();
+    void createDescriptorSetLayout();
     void createGraphicsPipeline();
     void createCommandPools();
     std::pair<vk::raii::Buffer, vk::raii::DeviceMemory> createBuffer(vk::DeviceSize size, vk::BufferUsageFlags usage, vk::MemoryPropertyFlags properties);
     void copyBuffer(vk::raii::Buffer & srcBuffer, vk::raii::Buffer & dstBuffer, vk::DeviceSize size);
     void createIndexBuffer();
     void createVertexBuffer();
+    void createUniformBuffers();
+    void createDescriptorPool();
+    void createDescriptorSets();
     uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties);
     void createCommandBuffers();
     void createSyncObjects();
@@ -47,6 +58,7 @@ private:
     vk::Extent2D chooseSwapExtent(const vk::SurfaceCapabilitiesKHR& capabilities);
     uint32_t chooseSwapMinImageCount(const vk::SurfaceCapabilitiesKHR& capabilities);
     bool isDeviceSuitable(const vk::raii::PhysicalDevice& device); 
+    void updateUniformBuffer(uint32_t frame);
 
     GLFWwindow *window = nullptr;
 
@@ -62,10 +74,16 @@ private:
     vk::SurfaceFormatKHR swapChainSurfaceFormat;
     vk::Extent2D swapChainExtent;
     std::vector<vk::raii::ImageView> swapChainImageViews;
+    vk::raii::DescriptorSetLayout descriptorSetLayout = nullptr;
     vk::raii::PipelineLayout pipelineLayout = nullptr;
     vk::raii::Pipeline graphicsPipeline = nullptr;
     vk::raii::Buffer indexBuffer = nullptr;
     vk::raii::DeviceMemory indexBufferMemory = nullptr;
+    std::vector<vk::raii::Buffer> uniformBuffers;
+    std::vector<vk::raii::DeviceMemory> uniformBuffersMemory;
+    std::vector<void*> uniformBuffersMapped;
+    vk::raii::DescriptorPool descriptorPool = nullptr;
+    std::vector<vk::raii::DescriptorSet> descriptorSets;
     vk::raii::Buffer vertexBuffer = nullptr;
     vk::raii::DeviceMemory vertexBufferMemory = nullptr;
     vk::raii::CommandPool graphicsCommandPool = nullptr;
@@ -94,4 +112,8 @@ private:
     const std::vector<uint32_t> indices = {
         0, 1, 2, 2, 3, 0
     };
+
+    //MOVEMENT
+
+    glm::vec3 cameraPos = glm::vec3(2.f, 2.f, 2.f);
 };
