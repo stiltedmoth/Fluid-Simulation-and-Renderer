@@ -6,7 +6,7 @@
 struct Vertex
 {
 public:
-    glm::vec2 position;
+    glm::vec3 position;
     glm::vec3 colour;
 
     static vk::VertexInputBindingDescription getBindingDescription()
@@ -23,7 +23,7 @@ public:
         return {{ 
                 {
                     .location = 0, .binding = 0, 
-                    .format = vk::Format::eR32G32Sfloat, 
+                    .format = vk::Format::eR32G32B32Sfloat, 
                     .offset = offsetof(Vertex, position)
                 },
                 {

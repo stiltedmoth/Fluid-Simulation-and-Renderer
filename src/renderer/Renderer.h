@@ -10,6 +10,14 @@
 
 // TODO: Allocate larger memory chunks for resources to share using offsets
 
+constexpr uint32_t maxInstances = 500;
+
+struct InstanceData
+{
+    glm::vec3 position;
+    float opacity = 0.f;
+};
+
 struct UniformBufferObject
 {
     glm::mat4 world;
@@ -24,9 +32,9 @@ public:
     ~Renderer();
     void update(float delta);
     void render();
-    //void beginFrame();
-    //void endFrame();
+    void setInstanceData(const std::vector<InstanceData>& data);
     bool isRunning();
+    GLFWwindow* getWindow();
 private:
     void initWindow();
     void initVulkan();
@@ -44,6 +52,7 @@ private:
     void createIndexBuffer();
     void createVertexBuffer();
     void createUniformBuffers();
+    void createInstanceBuffers();
     void createDescriptorPool();
     void createDescriptorSets();
     uint32_t findMemoryType(uint32_t typeFilter, vk::MemoryPropertyFlags properties);
@@ -66,17 +75,21 @@ private:
     vk::raii::Instance instance = nullptr;
     vk::raii::PhysicalDevice physicalDevice = nullptr;
     vk::raii::Device device = nullptr;
+
     vk::raii::Queue graphicsQueue = nullptr;
     vk::raii::Queue transferQueue = nullptr;
+
     vk::raii::SurfaceKHR surface = nullptr;
     vk::raii::SwapchainKHR swapChain = nullptr;
     std::vector<vk::Image> swapChainImages;
     vk::SurfaceFormatKHR swapChainSurfaceFormat;
     vk::Extent2D swapChainExtent;
     std::vector<vk::raii::ImageView> swapChainImageViews;
+
     vk::raii::DescriptorSetLayout descriptorSetLayout = nullptr;
     vk::raii::PipelineLayout pipelineLayout = nullptr;
     vk::raii::Pipeline graphicsPipeline = nullptr;
+
     vk::raii::Buffer indexBuffer = nullptr;
     vk::raii::DeviceMemory indexBufferMemory = nullptr;
     std::vector<vk::raii::Buffer> uniformBuffers;
@@ -86,6 +99,11 @@ private:
     std::vector<vk::raii::DescriptorSet> descriptorSets;
     vk::raii::Buffer vertexBuffer = nullptr;
     vk::raii::DeviceMemory vertexBufferMemory = nullptr;
+
+    std::vector<vk::raii::Buffer> instanceBuffers;
+    std::vector<vk::raii::DeviceMemory> instanceBuffersMemory;
+    std::vector<void*> instanceBuffersMapped;
+
     vk::raii::CommandPool graphicsCommandPool = nullptr;
     vk::raii::CommandPool transferCommandPool = nullptr;
     std::vector<vk::raii::CommandBuffer> graphicsCommandBuffers;
@@ -104,10 +122,10 @@ private:
 
     const uint32_t VERTEX_BUFFER_SIZE = 1024;
     const std::vector<Vertex> vertices = {
-        {{-0.5f, -0.5f}, {1.0f, 0.0f, 0.0f}},
-        {{0.5f, -0.5f}, {0.0f, 1.0f, 0.0f}},
-        {{0.5f, 0.5f}, {0.0f, 0.0f, 1.0f}},
-        {{-0.5f, 0.5f}, {1.0f, 1.0f, 1.0f}}
+        {{-0.5f, -0.5f, 0.f}, {1.f, 1.f, 1.f}},
+        {{0.5f, -0.5f, 0.f}, {1.f, 1.f, 1.f}},
+        {{0.5f, 0.5f, 0.f}, {1.f, 1.f, 1.f}},
+        {{-0.5f, 0.5f, 0.f}, {1.f, 1.f, 1.f}}
     };
     const std::vector<uint32_t> indices = {
         0, 1, 2, 2, 3, 0
@@ -115,5 +133,6 @@ private:
 
     //MOVEMENT
 
-    glm::vec3 cameraPos = glm::vec3(2.f, 2.f, 2.f);
+    glm::vec3 cameraPos = glm::vec3(-8.f, 4.5f, -20.f);
+    int numInstances = 0;
 };

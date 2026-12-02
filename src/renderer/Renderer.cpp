@@ -30,9 +30,9 @@ void Renderer::update(float delta)
     int a = glfwGetKey(window, GLFW_KEY_A);
     int d = glfwGetKey(window, GLFW_KEY_D);
 
-    glm::vec2 moveVec(s - w, a - d);
-    cameraPos.y += moveVec.x * delta;
+    glm::vec2 moveVec(w - s, a - d);
     cameraPos.x += moveVec.y * delta;
+    cameraPos.z += moveVec.x * delta;
 
     if (glfwWindowShouldClose(window))
     {
@@ -64,6 +64,7 @@ void Renderer::initVulkan()
     createVertexBuffer();
     createIndexBuffer();
     createUniformBuffers();
+    createInstanceBuffers();
     createDescriptorPool();
     createDescriptorSets();
     createCommandBuffers();
@@ -178,17 +179,17 @@ bool Renderer::isDeviceSuitable(const vk::raii::PhysicalDevice& device)
 
 void Renderer::updateUniformBuffer(uint32_t frame)
 {
+    //TODO: Fix x inverted
     static auto startTime = std::chrono::high_resolution_clock::now();
 
-    auto currentTime = std::chrono::high_resolution_clock::now();
-    float time = std::chrono::duration<float, std::chrono::seconds::period>(currentTime - startTime).count();
+    //auto currentTime = std::chrono::high_resolution_clock::now();
+    //float time = std::chrono::duration<float, std::chrono::seconds::period>(currentTime - startTime).count();
 
     UniformBufferObject ubo{};
-    ubo.world = rotate(glm::mat4(1.0f), time * glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-    ubo.view = lookAt(cameraPos, cameraPos - glm::vec3(0.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-    ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(swapChainExtent.width) / static_cast<float>(swapChainExtent.height), 0.1f, 10.0f);
-
-    memcpy(uniformBuffersMapped[frame], &ubo, sizeof(ubo));
+    ubo.world = glm::scale(glm::mat4(1.0), glm::vec3(0.2f, 0.2f, 0.2f));
+    ubo.view = lookAt(cameraPos, cameraPos + glm::vec3(0.0f, 0.0f, 2.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    ubo.proj = glm::perspective(glm::radians(45.0f), static_cast<float>(swapChainExtent.width) / static_cast<float>(swapChainExtent.height), 0.1f, 100.0f);
+    memcpy(uniformBuffersMapped[frame], &ubo, sizeof(UniformBufferObject));
 }
 
 void Renderer::createLogicalDevice()
@@ -321,18 +322,26 @@ void Renderer::createImageViews()
 
 void Renderer::createDescriptorSetLayout()
 {
-    vk::DescriptorSetLayoutBinding uboLayoutBinding 
+    std::vector<vk::DescriptorSetLayoutBinding> layoutBindings 
     {
-	    .binding = 0,
-        .descriptorType = vk::DescriptorType::eUniformBuffer,
-        .descriptorCount = 1,
-        .stageFlags = vk::ShaderStageFlagBits::eVertex
+        {
+            .binding = 0,
+            .descriptorType = vk::DescriptorType::eUniformBuffer,
+            .descriptorCount = 1,
+            .stageFlags = vk::ShaderStageFlagBits::eVertex
+        },
+        {
+            .binding = 1,
+            .descriptorType = vk::DescriptorType::eStorageBuffer,
+            .descriptorCount = 1,
+            .stageFlags = vk::ShaderStageFlagBits::eVertex
+        }
     };
 
     vk::DescriptorSetLayoutCreateInfo layoutInfo 
     {
-        .bindingCount = 1,
-        .pBindings = &uboLayoutBinding
+        .bindingCount = static_cast<uint32_t>(layoutBindings.size()),
+        .pBindings = layoutBindings.data()
     };
 
     descriptorSetLayout = vk::raii::DescriptorSetLayout(device, layoutInfo);
@@ -365,7 +374,7 @@ void Renderer::createGraphicsPipeline()
         .rasterizerDiscardEnable = vk::False,
         .polygonMode             = vk::PolygonMode::eFill,
         .cullMode                = vk::CullModeFlagBits::eBack,
-        .frontFace               = vk::FrontFace::eCounterClockwise,
+        .frontFace               = vk::FrontFace::eClockwise,
         .depthBiasEnable         = vk::False,
         .lineWidth               = 1.0f
     };
@@ -518,19 +527,38 @@ void Renderer::createUniformBuffers()
     }
 }
 
+void Renderer::createInstanceBuffers()
+{
+    //Create an instance buffer for each frame which could be in use
+    for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
+    {
+        vk::DeviceSize bufferSize = sizeof(InstanceData) * maxInstances;
+        auto [buffer, bufferMem] = createBuffer(bufferSize, vk::BufferUsageFlagBits::eStorageBuffer, vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
+        instanceBuffers.emplace_back(std::move(buffer));
+        instanceBuffersMemory.emplace_back(std::move(bufferMem));
+        instanceBuffersMapped.emplace_back( instanceBuffersMemory.back().mapMemory(0, bufferSize));
+    }
+}
+
 //Create buffer descriptor
 void Renderer::createDescriptorPool()
 {
-    vk::DescriptorPoolSize poolSize {
-        .type = vk::DescriptorType::eUniformBuffer,
-        .descriptorCount = MAX_FRAMES_IN_FLIGHT 
+    std::vector<vk::DescriptorPoolSize> poolSize {
+        {
+            .type = vk::DescriptorType::eUniformBuffer,
+            .descriptorCount = MAX_FRAMES_IN_FLIGHT 
+        },
+        {
+            .type = vk::DescriptorType::eStorageBuffer,
+            .descriptorCount = MAX_FRAMES_IN_FLIGHT
+        }
     };
 
     vk::DescriptorPoolCreateInfo poolInfo {
         .flags = vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet,
         .maxSets = MAX_FRAMES_IN_FLIGHT,
-        .poolSizeCount = 1,
-        .pPoolSizes = &poolSize 
+        .poolSizeCount = static_cast<uint32_t>(poolSize.size()),
+        .pPoolSizes = poolSize.data() 
     };
 
     descriptorPool = vk::raii::DescriptorPool(device, poolInfo);
@@ -550,19 +578,35 @@ void Renderer::createDescriptorSets()
 
     for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++)
     {
-        vk::DescriptorBufferInfo bufferInfo {
+        vk::DescriptorBufferInfo uniformBufferInfo {
             .buffer = uniformBuffers[i],
             .offset = 0,
             .range = sizeof(UniformBufferObject)
         };
 
-        vk::WriteDescriptorSet descriptorWrite {
-            .dstSet = descriptorSets[i],
-            .dstBinding = 0,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = vk::DescriptorType::eUniformBuffer,
-            .pBufferInfo = &bufferInfo
+        vk::DescriptorBufferInfo instanceBufferInfo {
+            .buffer = instanceBuffers[i],
+            .offset = 0,
+            .range = sizeof(InstanceData) * maxInstances
+        };
+
+        std::vector<vk::WriteDescriptorSet> descriptorWrite {{
+                .dstSet = descriptorSets[i],
+                .dstBinding = 0,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eUniformBuffer,
+                .pBufferInfo = &uniformBufferInfo
+            },
+            {
+                .dstSet = descriptorSets[i],
+                .dstBinding = 1,
+                .dstArrayElement = 0,
+                .descriptorCount = 1,
+                .descriptorType = vk::DescriptorType::eStorageBuffer,
+                .pBufferInfo = &instanceBufferInfo
+
+            }
         };
 
         device.updateDescriptorSets(descriptorWrite, {});
@@ -779,7 +823,7 @@ void Renderer::render()
     commandBuffer.bindIndexBuffer(*indexBuffer, 0, vk::IndexType::eUint32);
     commandBuffer.bindVertexBuffers(0, *vertexBuffer, {0});
     commandBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, pipelineLayout, 0, *descriptorSets[frameIndex], nullptr);
-    commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), 1, 0, 0, 0);
+    commandBuffer.drawIndexed(static_cast<uint32_t>(indices.size()), numInstances, 0, 0, 0);
 
     commandBuffer.endRendering();
 
@@ -833,7 +877,18 @@ void Renderer::render()
     frameIndex = (frameIndex + 1) % MAX_FRAMES_IN_FLIGHT;
 }
 
+void Renderer::setInstanceData(const std::vector<InstanceData> &data)
+{
+    numInstances = data.size();
+    memcpy(instanceBuffersMapped[frameIndex], data.data(), data.size() * sizeof(InstanceData));
+}
+
 bool Renderer::isRunning()
 {
     return running;
+}
+
+GLFWwindow *Renderer::getWindow()
+{
+    return window;
 }
